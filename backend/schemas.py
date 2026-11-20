@@ -1,10 +1,12 @@
-from pydantic import BaseModel,field_validator
+from pydantic import BaseModel,field_validator,Field
 from backend.target_validation import validate_target
+from typing import Optional, Dict, Any
 
 class ScanRequest(BaseModel):
-    scanner:str
-    scan_type:str
-    target:str
+    scanner: str = Field(..., description="Name of the registered scanner plugin (e.g. enum4linux, nmap, whatweb)")
+    scan_type: str = Field(..., description="Scan profile or mode")
+    target: str = Field(..., description="Host IP, domain, or URL target")
+    options: Optional[Dict[str, Any]] = Field(default=None, description="Optional flags and parameters for the scanner")
 
     @field_validator("scanner","scan_type","target")
     @classmethod

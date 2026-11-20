@@ -11983,5 +11983,193 @@
         ],
         "status": "COMPLETED",
         "error": null
+    },
+    {
+        "id": 422,
+        "scan_id": "7ed4df45-962c-44a6-a5c6-c7447d5f0f34",
+        "timestamp": "2026-11-14 04:53:34",
+        "scanner": "hping3",
+        "scan_type": "icmp_ping",
+        "target": "127.0.0.1",
+        "duration": 3.13,
+        "findings": [
+            {
+                "id": "NET-HOST-REACHABLE",
+                "url": "network://127.0.0.1",
+                "title": "Network Path Responsive",
+                "severity": "Info",
+                "description": "Target 127.0.0.1 responded with 0% packet loss across 4 probes. Average round-trip latency: 2.0 ms.",
+                "reference": null,
+                "scanner": "hping3"
+            }
+        ],
+        "status": "success",
+        "error": null
+    },
+    {
+        "id": 423,
+        "scan_id": null,
+        "timestamp": "2026-11-14 04:53:34",
+        "scanner": "nmap",
+        "scan_type": "quick",
+        "target": "127.0.0.1",
+        "duration": 0.29,
+        "findings": [
+            {
+                "scanner": "Nmap",
+                "target": "localhost",
+                "finding_id": "NMAP-1",
+                "title": "Open Port Detected",
+                "severity": "Medium",
+                "description": "Port 22/tcp running ssh is open.",
+                "evidence": "Port: 22, Protocol: tcp, State: open, Service: ssh",
+                "recommendation": "Verify that this service is required, check its configuration and exposure, and restrict access where appropriate."
+            },
+            {
+                "scanner": "Nmap",
+                "target": "localhost",
+                "finding_id": "NMAP-2",
+                "title": "Open Port Detected",
+                "severity": "Info",
+                "description": "Port 8000/tcp running http-alt is open.",
+                "evidence": "Port: 8000, Protocol: tcp, State: open, Service: http-alt",
+                "recommendation": "Verify that this service is required, check its configuration and exposure, and restrict access where appropriate."
+            },
+            {
+                "scanner": "NetworkSecurity",
+                "target": "localhost",
+                "finding_id": "NETWORK-22",
+                "title": "Remote access service exposed: ssh",
+                "severity": "Medium",
+                "description": "Remote access service ssh is exposed on port 22.",
+                "evidence": "22/tcp open ssh",
+                "recommendation": "Verify that remote access is required and restrict access to trusted networks or hosts."
+            },
+            {
+                "scanner": "NetworkSecurity",
+                "target": "localhost",
+                "finding_id": "NETWORK-8000",
+                "title": "Open port detected :8000",
+                "severity": "Info",
+                "description": "Port 8000/tcp is exposed and running http-alt",
+                "evidence": "8000/tcp open http-alt",
+                "recommendation": "Verify that this service is required and restrict access if it is not necessary."
+            }
+        ],
+        "status": "success",
+        "error": null
+    },
+    {
+        "id": 424,
+        "scan_id": "864cf5b5-9602-406e-af42-752b65734684",
+        "timestamp": "2026-11-14 04:53:35",
+        "scanner": "nikto",
+        "scan_type": "basic",
+        "target": "http://127.0.0.1",
+        "duration": 8.35,
+        "findings": [],
+        "status": "failed",
+        "error": "Unable to connect to 127.0.0.1:80."
+    },
+    {
+        "id": 425,
+        "scan_id": "21aec814-ce6c-4220-a136-c172a32b3e7b",
+        "timestamp": "2026-11-14 04:53:35",
+        "scanner": "nuclei",
+        "scan_type": "default",
+        "target": "http://127.0.0.1",
+        "duration": 66.33,
+        "findings": [],
+        "status": "success",
+        "error": null
+    },
+    {
+        "id": 426,
+        "scan_id": null,
+        "timestamp": "2026-11-14 04:58:59",
+        "scanner": "Nmap",
+        "scan_type": "quick",
+        "target": "localhost",
+        "duration": 0.57,
+        "findings": [
+            {
+                "scanner": "Nmap",
+                "target": "localhost",
+                "finding_id": "NMAP-1",
+                "title": "Open Port Detected",
+                "severity": "Medium",
+                "description": "Port 22/tcp running ssh is open.",
+                "evidence": "Port: 22, Protocol: tcp, State: open, Service: ssh",
+                "recommendation": "Verify that this service is required, check its configuration and exposure, and restrict access where appropriate."
+            },
+            {
+                "scanner": "Nmap",
+                "target": "localhost",
+                "finding_id": "NMAP-2",
+                "title": "Open Port Detected",
+                "severity": "Info",
+                "description": "Port 8000/tcp running http-alt is open.",
+                "evidence": "Port: 8000, Protocol: tcp, State: open, Service: http-alt",
+                "recommendation": "Verify that this service is required, check its configuration and exposure, and restrict access where appropriate."
+            },
+            {
+                "scanner": "NetworkSecurity",
+                "target": "localhost",
+                "finding_id": "NETWORK-22",
+                "title": "Remote access service exposed: ssh",
+                "severity": "Medium",
+                "description": "Remote access service ssh is exposed on port 22.",
+                "evidence": "22/tcp open ssh",
+                "recommendation": "Verify that remote access is required and restrict access to trusted networks or hosts."
+            },
+            {
+                "scanner": "NetworkSecurity",
+                "target": "localhost",
+                "finding_id": "NETWORK-8000",
+                "title": "Open port detected :8000",
+                "severity": "Info",
+                "description": "Port 8000/tcp is exposed and running http-alt",
+                "evidence": "8000/tcp open http-alt",
+                "recommendation": "Verify that this service is required and restrict access if it is not necessary."
+            }
+        ],
+        "status": null,
+        "error": null
+    },
+    {
+        "id": 427,
+        "scan_id": "356a6ba9-0e79-415e-a3b1-9e1b7d5e34b7",
+        "timestamp": "2026-11-14 05:00:18",
+        "scanner": "nikto",
+        "scan_type": "basic",
+        "target": "https://127.0.0.1",
+        "duration": "Unknown",
+        "findings": [],
+        "status": "FAILED",
+        "error": "Unable to connect to 127.0.0.1:443."
+    },
+    {
+        "id": 428,
+        "scan_id": "b1563232-e3e0-40ac-87ea-7c374ee9e869",
+        "timestamp": "2026-11-14 05:01:38",
+        "scanner": "nuclei",
+        "scan_type": "default",
+        "target": "https://127.0.0.1",
+        "duration": 34.46,
+        "findings": [],
+        "status": "COMPLETED",
+        "error": null
+    },
+    {
+        "id": 429,
+        "scan_id": "ce4837d8-76db-4eef-a9f6-07fb13ecbc92",
+        "timestamp": "2026-11-14 05:03:38",
+        "scanner": "tcpdump",
+        "scan_type": "quick_capture",
+        "target": "127.0.0.1",
+        "duration": "Unknown",
+        "findings": [],
+        "status": "FAILED",
+        "error": "tcpdump: 127.0.0.1: No such device exists\n(No such device exists)"
     }
 ]

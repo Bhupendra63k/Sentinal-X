@@ -7,11 +7,10 @@ from uuid import UUID
 from scanners.reconnaissance.whatweb.whatweb_scanner import WhatwebScanner
 from scanners.enumeration.enum4linux.enum4linux_scanner import Enum4linuxScanner
 from scanners.social_engineering.setoolkit.set_scanner import SetoolkitScanner
-
+from fastapi.responses import PlainTextResponse,JSONResponse
 from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.orm import Session
-
 from backend.db import get_db, init_db
 from backend.scan_repository import ScanRepository
 from backend.scanner_registry import get_scanner_metadata
@@ -145,6 +144,16 @@ def start_scan(request: ScanRequest):
         (s for s in scanner_metadata if s["name"] == request.scanner), None
     )
 
+    # Fallback check if scan_type is valid for the registered scanner instance
+    scanner_instance = scanner_manager.get_scanner(request.scanner)
+    if scanner_info is None or (
+        request.scan_type not in scanner_info.get("scan_types", [])
+        and request.scan_type not in getattr(scanner_instance, "scan_types", [])
+    ):
+        raise HTTPException(
+            status_code=400,
+            detail=f"Invalid scan type '{request.scan_type}' for scanner '{request.scanner}'",
+        )
     if scanner_info is None or request.scan_type not in scanner_info["scan_types"]:
         raise HTTPException(
             status_code=400,
@@ -220,7 +229,6 @@ def start_full_scan(request: FullScanRequest, db: Session = Depends(get_db)):
             request.target, validated_targets=validated_targets
         )
 
-        # 1. Save execution results to legacy flat-file history
         for execution in result.get("execution_results", []):
             scanner_result = execution.get("result")
             if isinstance(scanner_result, dict):
@@ -233,7 +241,6 @@ def start_full_scan(request: FullScanRequest, db: Session = Depends(get_db)):
                 history_result["error"] = execution.get("error")
                 scan_history.save_scan(history_result)
 
-        # 2. Persist relational record to SQLite
         db_record = ScanRepository.create_pipeline_scan(db, request.target, result)
 
         return {
@@ -398,3 +405,76 @@ def get_scan_history_by_uuid(scan_id: str):
             status_code=404, detail=f"Scan with UUID {scan_id} not found."
         )
     return {"scan": scan}
+
+
+# ---------------------------------------------------------
+# Report Export Endpoints
+# ---------------------------------------------------------
+@app.get("/api/v1/history/{scan_id}/export/json", dependencies=[Depends(require_api_key)])
+def export_scan_json(scan_id: str, db: Session = Depends(get_db)):
+    scan = ScanRepository.get_scan_by_id(db, scan_id)
+    if not scan:
+        uuid_scan = scan_history.get_scan_by_uuid(scan_id)
+        if uuid_scan:
+            return JSONResponse(content=uuid_scan)
+        raise HTTPException(status_code=404, detail="Scan record not found.")
+    
+    return {
+        "id": scan.id,
+        "target": scan.target,
+        "scan_type": scan.scan_type,
+        "status": scan.status,
+        "total_duration": scan.total_duration,
+        "created_at": scan.created_at.isoformat(),
+        "findings": [
+            {
+                "id": f.finding_id,
+                "scanner": f.scanner_name,
+                "title": f.title,
+                "severity": f.severity,
+                "description": f.description,
+            }
+            for f in scan.findings
+        ],
+    }
+
+
+@app.get("/api/v1/history/{scan_id}/export/txt", dependencies=[Depends(require_api_key)])
+def export_scan_txt(scan_id: str, db: Session = Depends(get_db)):
+    scan = ScanRepository.get_scan_by_id(db, scan_id)
+    if not scan:
+        uuid_scan = scan_history.get_scan_by_uuid(scan_id)
+        if uuid_scan:
+            txt_content = (
+                "========================================\n"
+                "        SENTINALX SECURITY REPORT       \n"
+                "========================================\n"
+                f"Scan ID: {uuid_scan.get('scan_id')}\n"
+                f"Target: {uuid_scan.get('target')}\n"
+                f"Status: {uuid_scan.get('status')}\n"
+                f"Duration: {uuid_scan.get('duration')}s\n"
+            )
+            return PlainTextResponse(content=txt_content, media_type="text/plain")
+        raise HTTPException(status_code=404, detail="Scan record not found.")
+
+    txt_lines = [
+        "========================================",
+        "        SENTINALX SECURITY REPORT       ",
+        "========================================",
+        f"Scan ID: {scan.id}",
+        f"Target: {scan.target}",
+        f"Scan Type: {scan.scan_type}",
+        f"Status: {scan.status}",
+        f"Duration: {scan.total_duration}s",
+        f"Timestamp: {scan.created_at.isoformat()}",
+        f"Total Findings: {len(scan.findings)}",
+        "----------------------------------------",
+        "FINDINGS:",
+        "----------------------------------------",
+    ]
+    for f in scan.findings:
+        txt_lines.append(f"[{f.severity}] {f.title} ({f.scanner_name})")
+        txt_lines.append(f"Description: {f.description}")
+        txt_lines.append("-" * 40)
+
+    return PlainTextResponse(content="\n".join(txt_lines), media_type="text/plain")

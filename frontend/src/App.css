@@ -847,3 +847,159 @@ a {
   font-size: 14px;
   overflow-wrap: anywhere;
 }
+/* Severity & Status Badges */
+.status-critical {
+  color: #fca5a5;
+  background: rgba(239, 68, 68, 0.16);
+  border-color: rgba(239, 68, 68, 0.45);
+}
+
+.status-high {
+  color: #fdba74;
+  background: rgba(249, 115, 22, 0.16);
+  border-color: rgba(249, 115, 22, 0.45);
+}
+
+.status-medium {
+  color: #fcd34d;
+  background: rgba(245, 158, 11, 0.16);
+  border-color: rgba(245, 158, 11, 0.45);
+}
+
+.status-low {
+  color: #7dd3fc;
+  background: rgba(14, 165, 233, 0.16);
+  border-color: rgba(14, 165, 233, 0.45);
+}
+
+.status-info {
+  color: #93c5fd;
+  background: rgba(59, 130, 246, 0.14);
+  border-color: rgba(59, 130, 246, 0.38);
+}
+
+.status-completed,
+.status-success {
+  color: #6ee7b7;
+  background: rgba(16, 185, 129, 0.15);
+  border-color: rgba(16, 185, 129, 0.4);
+}
+
+.status-failed,
+.status-error {
+  color: #fda4af;
+  background: rgba(244, 63, 94, 0.15);
+  border-color: rgba(244, 63, 94, 0.4);
+}
+
+.history-panel-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+  margin-bottom: 16px;
+}
+
+.history-panel-heading button {
+  border: 1px solid #3b82f6;
+  border-radius: 9px;
+  padding: 9px 14px;
+  background: #142746;
+  color: #dbeafe;
+  font-weight: 600;
+  cursor: pointer;
+}
+/* Solo Tool Selector Cards inside Scan Center */
+.tool-selector-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+  gap: 12px;
+  margin-bottom: 24px;
+}
+
+.tool-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 14px 16px;
+  border: 1px solid #26354b;
+  border-radius: 12px;
+  background: #0b1220;
+  color: #cbd5e1;
+  text-align: left;
+  font: inherit;
+  cursor: pointer;
+  transition: border-color 0.2s, background 0.2s, transform 0.15s;
+}
+
+.tool-card:hover {
+  border-color: #4275b9;
+  background: #121e33;
+  transform: translateY(-2px);
+}
+
+.tool-card.active {
+  border-color: #60a5fa;
+  background: #142746;
+  box-shadow: 0 0 0 2px rgba(96, 165, 250, 0.2);
+}
+
+.tool-card.pipeline-card.active {
+  border-color: #36d399;
+  background: rgba(16, 185, 129, 0.14);
+  box-shadow: 0 0 0 2px rgba(54, 211, 153, 0.2);
+}
+
+.tool-card-top {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.tool-card-name {
+  font-size: 14px;
+  font-weight: 800;
+  color: #f3f6fc;
+  letter-spacing: 0.4px;
+}
+
+.tool-card-badge {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: #182740;
+  color: #8bb8ff;
+  text-transform: uppercase;
+}
+
+.tool-card.pipeline-card .tool-card-badge {
+  background: rgba(16, 185, 129, 0.2);
+  color: #6ee7b7;
+}
+
+.tool-card-domain {
+  font-size: 11px;
+  color: #8998ad;
+  text-transform: capitalize;
+}
+/* Domain Category Sections in Scan Center */
+.domain-section {
+  margin-bottom: 24px;
+}
+
+.domain-title {
+  font-size: 13px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 1px;
+  color: #60a5fa;
+  margin-bottom: 12px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
