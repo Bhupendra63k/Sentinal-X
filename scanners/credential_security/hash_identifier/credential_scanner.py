@@ -1,17 +1,54 @@
 import logging
+from importlib import import_module
 from pathlib import Path
 import pwd
 import time
 import uuid
 import re
 from datetime import datetime,timezone
-from .finding_converter import HashFindingConverter
+from hash_identifier.finding_converter import HashFindingConverter
 from .identifier import HashIdentifier
 from .parser import HashParser
-from .hashcat.hashcat_parser import HashcatParser
-from .hashcat.hashcat_runner import HashcatRunner
-from .john.john_parser import JohnParser
-from .john.john_runner import JohnRunner
+try:
+    HashcatParser = import_module(
+        ".hashcat.hashcat_parser", package=__package__
+    ).HashcatParser
+except (ImportError, AttributeError) as exc:
+    _hashcat_parser_import_error = exc
+
+    class HashcatParser:
+        def parse(self, *args, **kwargs):
+            raise RuntimeError("Hashcat parser is unavailable.") from _hashcat_parser_import_error
+JohnParser = import_module(
+    ".john.john_parser", package=__package__
+).JohnParser
+try:
+    JohnRunner = import_module(
+        ".john.john_runner", package=__package__
+    ).JohnRunner
+except (ImportError, AttributeError) as exc:
+    _john_runner_import_error = exc
+
+    class JohnRunner:
+        def __init__(self):
+            pass
+
+        def run(self, *args, **kwargs):
+            raise RuntimeError("John runner is unavailable.") from _john_runner_import_error
+
+try:
+    HashcatRunner = import_module(
+        ".hashcat.hashcat_runner", package=__package__
+    ).HashcatRunner
+except (ImportError, AttributeError) as exc:
+    _hashcat_runner_import_error = exc
+
+    class HashcatRunner:
+        def __init__(self):
+            pass
+
+        def run(self, *args, **kwargs):
+            raise RuntimeError("Hashcat runner is unavailable.") from _hashcat_runner_import_error
 
 MAX_HASH_FILE_SIZE = 10 * 1024 * 1024
 MAX_WORDLIST_SIZE = 2 * 1024 * 1024 * 1024

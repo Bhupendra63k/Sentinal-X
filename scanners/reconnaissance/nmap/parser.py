@@ -13,10 +13,13 @@ class NmapParser:
         
         for line in lines:
             if line.startswith("Nmap scan report for"):
-                data=line.replace("Nmap scan report for", "")
-                target,ip=data.split(" (")
+                data=line.replace("Nmap scan report for", "",1).strip()
+                if " (" in data:
+                    target,ip=data.split(" (", 1)
+                else:
+                    target=ip=data.strip()
                 result["target"]=target.strip()
-                result["ip"]=ip.rstrip(")")
+                result["ip"]=ip.rstrip(")").strip()
             elif line.startswith("Host is up"):
                 if "up" in line.lower():
                     result["host_status"]="UP"
