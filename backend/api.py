@@ -18,7 +18,7 @@ logger = logging.getLogger(__name__)
 
 try:
     CredentialScanner = import_module(
-        "scanners.credential_security.credential_scanner"
+        "scanners.credential_security.hash_identifier.credential_scanner"
     ).CredentialScanner
 except Exception:
     logger.exception("Failed to import CredentialScanner")
@@ -193,6 +193,10 @@ scanner_manager.register_scanner(WhatwebScanner())
 scanner_manager.register_scanner(Enum4linuxScanner())
 scanner_manager.register_scanner(GobusterScanner())
 scanner_manager.register_scanner(HydraScanner())
+if CredentialScanner is not None:
+    scanner_manager.register_scanner(CredentialScanner())
+if CredentialScanner is not None:
+    scanner_manager.register_scanner(CredentialScanner())
 orchestrator = ScanOrchestrator(scanner_manager)
 scan_history = ScanHistory()
 
