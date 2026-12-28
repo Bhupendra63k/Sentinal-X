@@ -9,8 +9,8 @@ const FALLBACK_SCANNERS = [
   { name: 'whatweb', category: 'reconnaissance', target_type: 'web', scan_types: ['passive', 'aggressive'] },
   { name: 'nikto', category: 'reconnaissance', target_type: 'web', scan_types: ['basic', 'ssl', 'redirects', 'info', 'injection'] },
   { name: 'nuclei', category: 'reconnaissance', target_type: 'web', scan_types: ['default'] },
-  { name: 'enum4linux', category: 'enumeration', target_type: 'host', scan_types: ['basic_smb', 'user_enum', 'share_enum', 'group_enum', 'password_policy', 'rid_cycling', 'aggressive_enum'] },
-  { name: 'setoolkit', category: 'social_engineering', target_type: 'host', scan_types: ['spoof_surface_audit', 'harvester_port_check', 'generate_qr_payload'] },
+  { name: 'enum4linux', category: 'enumeration', target_type: 'host', scan_types: ['basic_smb', 'user_enum', 'share_enum', 'group_enum', 'password_policy', 'rid_cycling', 'aggressive_enum', 'custom_options'] },
+  { name: 'hydra', category: 'auth', target_type: 'host', scan_types: ['ssh', 'ftp', 'smb', 'http_form'] },
 ]
 
 const DOMAIN_NAMES = {
@@ -20,10 +20,68 @@ const DOMAIN_NAMES = {
   social_engineering: 'Social Engineering & Phishing Simulation',
 }
 
+const HYDRA_DEFAULT_PORTS = {
+  ssh: '22',
+  ftp: '21',
+  smb: '445',
+  http_form: '80',
+}
+
+const COMMON_HASH_PRIORITY = ['MD5', 'NTLM', 'MD4', 'LM', 'SHA-1', 'SHA-256', 'SHA-512']
+
+function normalizeHistoryList(payload) {
+  if (Array.isArray(payload?.history)) return payload.history
+  if (Array.isArray(payload?.scans)) return payload.scans
+  if (Array.isArray(payload?.items)) return payload.items
+  return []
+}
+
+function parseCredentialCandidates(findings = []) {
+  const parsed = findings.map((f, index) => {
+    const ev = String(f.evidence || '')
+    const typeMatch = ev.match(/Hash Type:\s*([^,]+)/i)
+    const hashcatMatch = ev.match(/Hashcat:\s*([^,]+)/i)
+    const johnMatch = ev.match(/John:\s*([^,]+)/i)
+    const hashType = (typeMatch?.[1] || f.finding_id || `Match ${index + 1}`).trim()
+    const rawHashcat = (hashcatMatch?.[1] || '').trim()
+    const rawJohn = (johnMatch?.[1] || '').trim()
+    const hashcat = !rawHashcat || rawHashcat === 'None' ? '—' : rawHashcat
+    const john = !rawJohn || rawJohn === 'None' ? '—' : rawJohn
+
+    const upper = hashType.toUpperCase()
+    const isCommon = COMMON_HASH_PRIORITY.some((k) => upper === k || upper.startsWith(`${k} `))
+    const isVariant = hashType.includes('$') || /double|hmac|unicode|salt|strtoupper/i.test(hashType)
+
+    // Heuristic similarity score (pattern specificity + tool support), not cryptographic proof
+    let score = 35
+    if (upper === 'MD5' || upper === 'NTLM') score = 92
+    else if (upper === 'MD4' || upper === 'LM') score = 78
+    else if (isCommon) score = 85
+    else if (!isVariant) score = 52
+    else score = 24
+
+    if (hashcat !== '—') score += 4
+    if (john !== '—') score += 2
+    score = Math.min(96, score)
+
+    return {
+      key: `${f.finding_id || 'hash'}-${index}`,
+      hashType,
+      hashcat,
+      john,
+      matchPercent: score,
+      tier: isCommon ? 'Common raw' : isVariant ? 'Salted / variant' : 'Pattern match',
+      rank: isCommon ? 0 : isVariant ? 2 : 1,
+    }
+  })
+
+  return parsed.sort((a, b) => b.matchPercent - a.matchPercent || a.rank - b.rank || a.hashType.localeCompare(b.hashType))
+}
+
 function App() {
   const [activePage, setActivePage] = useState('dashboard')
   const [availableScanners, setAvailableScanners] = useState(FALLBACK_SCANNERS)
-  const [scanMode, setScanMode] = useState('single') // 'single' | 'full'
+  const [scanMode, setScanMode] = useState('single')
   const [scanner, setScanner] = useState('nmap')
   const [scanType, setScanType] = useState('quick')
   const [target, setTarget] = useState('')
@@ -32,16 +90,35 @@ function App() {
   const [error, setError] = useState('')
   const [scanResult, setScanResult] = useState(null)
   const [showRawJson, setShowRawJson] = useState(false)
+  const [showAllHashMatches, setShowAllHashMatches] = useState(false)
+  const [showCredentialJson, setShowCredentialJson] = useState(false)
 
-  // Advanced options state for tcpdump & enum4linux
+  // tcpdump options
   const [tcpdumpCount, setTcpdumpCount] = useState('')
   const [tcpdumpInterface, setTcpdumpInterface] = useState('')
   const [tcpdumpExpression, setTcpdumpExpression] = useState('')
 
+  // enum4linux options
   const [enumUsername, setEnumUsername] = useState('')
   const [enumPassword, setEnumPassword] = useState('')
+  const [enumWorkgroup, setEnumWorkgroup] = useState('')
   const [enumRidRange, setEnumRidRange] = useState('')
+  const [enumExtraFlags, setEnumExtraFlags] = useState('')
+  const [enumDetailed, setEnumDetailed] = useState(false)
 
+  // hydra options
+  const [hydraConfirmLabScope, setHydraConfirmLabScope] = useState(false)
+  const [hydraLegacySshMac, setHydraLegacySshMac] = useState(false)
+  const [hydraUserlist, setHydraUserlist] = useState('users.txt')
+  const [hydraPasslist, setHydraPasslist] = useState('passwords.txt')
+  const [hydraTasks, setHydraTasks] = useState('2')
+  const [hydraTimeout, setHydraTimeout] = useState('30')
+  const [hydraPort, setHydraPort] = useState('')
+  const [hydraFormPath, setHydraFormPath] = useState('/login')
+  const [hydraFormBody, setHydraFormBody] = useState('user=^USER^&pass=^PASS^')
+  const [hydraFailMarker, setHydraFailMarker] = useState('Invalid')
+
+  // dashboard & history
   const [history, setHistory] = useState([])
   const [dashboardLoading, setDashboardLoading] = useState(false)
   const [dashboardError, setDashboardError] = useState('')
@@ -60,13 +137,11 @@ function App() {
   const [historyError, setHistoryError] = useState('')
   const [selectedScan, setSelectedScan] = useState(null)
   const [detailsLoading, setDetailsLoading] = useState(false)
-  const [comparisonIds, setComparisonIds] = useState({
-    previous_id: '',
-    current_id: '',
-  })
+  const [comparisonIds, setComparisonIds] = useState({ previous_id: '', current_id: '' })
   const [comparisonResult, setComparisonResult] = useState(null)
   const [comparisonError, setComparisonError] = useState('')
 
+  // credential audit
   const [credentialType, setCredentialType] = useState('hash_identification')
   const [credentialTarget, setCredentialTarget] = useState('')
   const [hashfile, setHashFile] = useState('')
@@ -82,16 +157,38 @@ function App() {
   }
 
   const handleSelectTool = (tool) => {
+    const nextScanTypes = tool.scan_types?.length ? tool.scan_types : ['default']
     setScanMode('single')
     setScanner(tool.name)
-    setScanType(tool.scan_types?.[0] || 'quick_capture')
+    setScanType(nextScanTypes[0])
+    setTcpdumpCount('')
+    setTcpdumpInterface('')
+    setTcpdumpExpression('')
+    setEnumUsername('')
+    setEnumPassword('')
+    setEnumWorkgroup('')
+    setEnumRidRange('')
+    setEnumExtraFlags('')
+    setEnumDetailed(false)
     setScanResult(null)
+    setShowRawJson(false)
     setError('')
+    setHydraConfirmLabScope(false)
+    setHydraLegacySshMac(false)
+    setHydraUserlist('users.txt')
+    setHydraPasslist('passwords.txt')
+    setHydraTasks('2')
+    setHydraTimeout('30')
+    setHydraPort('')
+    setHydraFormPath('/login')
+    setHydraFormBody('user=^USER^&pass=^PASS^')
+    setHydraFailMarker('Invalid')
   }
 
   const handleSelectFullScan = () => {
     setScanMode('full')
     setScanResult(null)
+    setShowRawJson(false)
     setError('')
   }
 
@@ -99,6 +196,59 @@ function App() {
   const availableScanTypes = selectedScannerObj?.scan_types?.length
     ? selectedScannerObj.scan_types
     : ['default']
+
+  useEffect(() => {
+    if (!availableScanTypes.includes(scanType)) {
+      setScanType(availableScanTypes[0] || 'default')
+    }
+  }, [scanner, availableScanTypes, scanType])
+
+  useEffect(() => {
+    if (scanner === 'hydra') {
+      setHydraPort(HYDRA_DEFAULT_PORTS[scanType] || '')
+    }
+  }, [scanner, scanType])
+
+  const loadDashboardData = async () => {
+    setHistoryLoaded(false)
+    setDashboardLoading(true)
+    setDashboardError('')
+    try {
+      const scannerResponse = await apirequest('/api/v1/scanners')
+      const scannersList = scannerResponse?.scanners
+      if (Array.isArray(scannersList) && scannersList.length > 0) {
+        const scanCenterTools = scannersList.filter((s) => s.name !== 'credential_scanner')
+        if (scanCenterTools.length > 0) {
+          setAvailableScanners(scanCenterTools)
+        }
+        setScannerCount(scannersList.length)
+      } else if (scannersList && typeof scannersList === 'object') {
+        setScannerCount(Object.keys(scannersList).length)
+      }
+
+      if (apikey.trim()) {
+        const historyResponse = await apirequest('/api/v1/history', {
+          method: 'GET',
+          apiKey: apikey,
+        })
+        setHistory(normalizeHistoryList(historyResponse))
+        setHistoryLoaded(true)
+      } else {
+        setHistory([])
+      }
+    } catch (requestError) {
+      setDashboardError(requestError.message || 'Unable to load dashboard data.')
+    } finally {
+      setLastRefreshed(new Date())
+      setDashboardLoading(false)
+    }
+  }
+
+  useEffect(() => {
+    if (activePage === 'dashboard') {
+      loadDashboardData()
+    }
+  }, [activePage])
 
   const handleScanSubmit = async (event) => {
     event.preventDefault()
@@ -108,8 +258,8 @@ function App() {
 
     try {
       const endpoint = scanMode === 'full' ? '/api/v1/scans/full' : '/api/v1/scans'
-      
-      let optionsObj = {}
+      const optionsObj = {}
+
       if (scanner === 'tcpdump') {
         if (tcpdumpCount) optionsObj.count = Number(tcpdumpCount)
         if (tcpdumpInterface.trim()) optionsObj.interface = tcpdumpInterface.trim()
@@ -117,7 +267,23 @@ function App() {
       } else if (scanner === 'enum4linux') {
         if (enumUsername.trim()) optionsObj.username = enumUsername.trim()
         if (enumPassword.trim()) optionsObj.password = enumPassword.trim()
+        if (enumWorkgroup.trim()) optionsObj.workgroup = enumWorkgroup.trim()
         if (enumRidRange.trim()) optionsObj.rid_range = enumRidRange.trim()
+        if (enumExtraFlags.trim()) optionsObj.extra_flags = enumExtraFlags.trim()
+        if (enumDetailed) optionsObj.detailed = true
+      } else if (scanner === 'hydra') {
+        optionsObj.confirm_lab_scope = hydraConfirmLabScope
+        if (hydraUserlist.trim()) optionsObj.userlist = hydraUserlist.trim()
+        if (hydraPasslist.trim()) optionsObj.passlist = hydraPasslist.trim()
+        if (hydraTasks) optionsObj.tasks = Number(hydraTasks)
+        if (hydraTimeout) optionsObj.timeout = Number(hydraTimeout)
+        if (hydraPort) optionsObj.port = Number(hydraPort)
+        if (scanType === 'ssh' && hydraLegacySshMac) optionsObj.legacy_ssh_mac = true
+        if (scanType === 'http_form') {
+          if (hydraFormPath.trim()) optionsObj.form_path = hydraFormPath.trim()
+          if (hydraFormBody.trim()) optionsObj.form_body = hydraFormBody.trim()
+          if (hydraFailMarker.trim()) optionsObj.fail_marker = hydraFailMarker.trim()
+        }
       }
 
       const payload =
@@ -149,15 +315,15 @@ function App() {
     setCredentialLoading(true)
     setCredentialError('')
     setCredentialResult(null)
+    setShowAllHashMatches(false)
+    setShowCredentialJson(false)
+
     if (!apikey.trim()) {
-      setCredentialError('Enter your API key in scan center first.')
+      setCredentialError('Enter your API key in Scan Center first.')
       setCredentialLoading(false)
       return
     }
-    if (
-      (credentialType === 'hashcat' || credentialType === 'john') &&
-      (!hashfile.trim() || !wordlist.trim())
-    ) {
+    if ((credentialType === 'hashcat' || credentialType === 'john') && (!hashfile.trim() || !wordlist.trim())) {
       setCredentialError('Hash file and wordlist paths are required for this scan type.')
       setCredentialLoading(false)
       return
@@ -167,6 +333,7 @@ function App() {
       setCredentialLoading(false)
       return
     }
+
     try {
       const result = await apirequest('/api/v1/credential-scans', {
         method: 'POST',
@@ -195,16 +362,13 @@ function App() {
     setComparisonError('')
     setComparisonIds({ previous_id: '', current_id: '' })
     if (!apikey.trim()) {
-      setHistoryError('Enter your API key in Scan Center first')
+      setHistoryError('Enter your API key in Scan Center first.')
       setHistoryLoading(false)
       return
     }
     try {
-      const result = await apirequest('/api/v1/history', {
-        method: 'GET',
-        apiKey: apikey,
-      })
-      setHistory(Array.isArray(result?.history) ? result.history : [])
+      const result = await apirequest('/api/v1/history', { method: 'GET', apiKey: apikey })
+      setHistory(normalizeHistoryList(result))
     } catch (requestError) {
       setHistoryError(requestError.message || 'Unable to load scan history.')
     } finally {
@@ -214,7 +378,7 @@ function App() {
 
   const loadScanDetails = async (scanId) => {
     if (!scanId) {
-      setHistoryError('Invalid scan ID. Please select a valid scan.')
+      setHistoryError('Invalid scan ID.')
       return
     }
     setDetailsLoading(true)
@@ -230,13 +394,10 @@ function App() {
     try {
       const isNumeric = Number.isInteger(Number(scanId)) && Number(scanId) > 0
       const path = isNumeric ? `/api/v1/history/${scanId}` : `/api/v1/history/db/${scanId}`
-      const result = await apirequest(path, {
-        method: 'GET',
-        apiKey: apikey,
-      })
+      const result = await apirequest(path, { method: 'GET', apiKey: apikey })
       setSelectedScan(result?.scan ?? result ?? null)
     } catch (requestError) {
-      setHistoryError(requestError.message || 'Unable to load scan details')
+      setHistoryError(requestError.message || 'Unable to load scan details.')
     } finally {
       setDetailsLoading(false)
     }
@@ -251,12 +412,7 @@ function App() {
     }
     const previousId = Number(comparisonIds.previous_id)
     const currentId = Number(comparisonIds.current_id)
-    if (
-      !Number.isInteger(previousId) ||
-      !Number.isInteger(currentId) ||
-      previousId <= 0 ||
-      currentId <= 0
-    ) {
+    if (!Number.isInteger(previousId) || !Number.isInteger(currentId) || previousId <= 0 || currentId <= 0) {
       setComparisonError('Select two valid numeric scan IDs.')
       return
     }
@@ -264,18 +420,15 @@ function App() {
       setComparisonError('Select two different scans.')
       return
     }
-    const availablescanIds = new Set(history.map((scan) => Number(scan.id ?? scan.scan_id)))
-    if (!availablescanIds.has(previousId) || !availablescanIds.has(currentId)) {
+    const availableScanIds = new Set(history.map((scan) => Number(scan.id ?? scan.scan_id)))
+    if (!availableScanIds.has(previousId) || !availableScanIds.has(currentId)) {
       setComparisonError('One or both selected scans are no longer available.')
       return
     }
     try {
       const result = await apirequest(
         `/api/v1/history/compare?previous_id=${previousId}&current_id=${currentId}`,
-        {
-          method: 'GET',
-          apiKey: apikey,
-        }
+        { method: 'GET', apiKey: apikey }
       )
       setComparisonResult(result?.comparison ?? result)
     } catch (requestError) {
@@ -283,56 +436,18 @@ function App() {
     }
   }
 
-  const loadDashboardData = async () => {
-    setHistoryLoaded(false)
-    setDashboardLoading(true)
-    setDashboardError('')
-    try {
-      const scannerResponse = await apirequest('/api/v1/scanners')
-      const scannersList = scannerResponse?.scanners
-      if (Array.isArray(scannersList) && scannersList.length > 0) {
-        const scanCenterTools = scannersList.filter((s) => s.name !== 'credential_scanner')
-        if (scanCenterTools.length > 0) {
-          setAvailableScanners(scanCenterTools)
-        }
-        setScannerCount(scannersList.length)
-      } else if (scannersList && typeof scannersList === 'object') {
-        setScannerCount(Object.keys(scannersList).length)
-      }
-
-      if (apikey.trim()) {
-        const historyResponse = await apirequest('/api/v1/history', {
-          method: 'GET',
-          apiKey: apikey,
-        })
-        setHistory(Array.isArray(historyResponse?.history) ? historyResponse.history : [])
-        setHistoryLoaded(true)
-      } else {
-        setHistory([])
-      }
-    } catch (requestError) {
-      setDashboardError(requestError.message || 'Unable to load dashboard data.')
-    } finally {
-      setLastRefreshed(new Date())
-      setDashboardLoading(false)
-    }
-  }
-
-  useEffect(() => {
-    if (activePage === 'dashboard') {
-      loadDashboardData()
-    }
-  }, [activePage])
-
   const extractedFindings = scanResult?.result?.findings || scanResult?.findings || []
 
-  // Group tools by domain category
   const groupedTools = availableScanners.reduce((acc, tool) => {
     const cat = tool.category || 'general'
     if (!acc[cat]) acc[cat] = []
     acc[cat].push(tool)
     return acc
   }, {})
+
+  const credentialFindings = Array.isArray(credentialResult?.findings) ? credentialResult.findings : []
+  const credentialCandidates = parseCredentialCandidates(credentialFindings)
+  const visibleCandidates = showAllHashMatches ? credentialCandidates : credentialCandidates.slice(0, 5)
 
   return (
     <div className="app-shell">
@@ -354,32 +469,17 @@ function App() {
         <nav className="main-nav">
           <button
             className={`nav-link ${activePage === 'dashboard' ? 'active' : ''}`}
-            onClick={() => {
-              if (activePage === 'dashboard') {
-                loadDashboardData()
-              } else {
-                setActivePage('dashboard')
-              }
-            }}
+            onClick={() => (activePage === 'dashboard' ? loadDashboardData() : setActivePage('dashboard'))}
           >
             Dashboard
           </button>
-          <button
-            className={`nav-link ${activePage === 'scans' ? 'active' : ''}`}
-            onClick={() => setActivePage('scans')}
-          >
+          <button className={`nav-link ${activePage === 'scans' ? 'active' : ''}`} onClick={() => setActivePage('scans')}>
             Scan Center
           </button>
-          <button
-            className={`nav-link ${activePage === 'credentials' ? 'active' : ''}`}
-            onClick={() => setActivePage('credentials')}
-          >
+          <button className={`nav-link ${activePage === 'credentials' ? 'active' : ''}`} onClick={() => setActivePage('credentials')}>
             Credential Audit
           </button>
-          <button
-            className={`nav-link ${activePage === 'history' ? 'active' : ''}`}
-            onClick={() => setActivePage('history')}
-          >
+          <button className={`nav-link ${activePage === 'history' ? 'active' : ''}`} onClick={() => setActivePage('history')}>
             Scan History
           </button>
         </nav>
@@ -399,63 +499,39 @@ function App() {
                 <h1>Security Dashboard</h1>
                 <p className="subtitle">Your security assessment workspace.</p>
               </div>
-
               <div className="dashboard-actions">
                 <span className="environment-label">
                   <span className="status-dot"></span>
                   SENTINALX Console
                 </span>
-                <button
-                  type="button"
-                  className="refresh-button"
-                  onClick={loadDashboardData}
-                  disabled={dashboardLoading}
-                >
+                <button type="button" className="refresh-button" onClick={loadDashboardData} disabled={dashboardLoading}>
                   {dashboardLoading ? 'Refreshing...' : '↻ Refresh Dashboard'}
                 </button>
               </div>
             </section>
-            {lastRefreshed && (
-              <p className="card-note">Last refreshed: {lastRefreshed.toLocaleTimeString()}</p>
-            )}
-            {dashboardError && (
-              <p className="dashboard-error" role="alert">
-                {dashboardError}
-              </p>
-            )}
+
+            {lastRefreshed && <p className="card-note">Last refreshed: {lastRefreshed.toLocaleTimeString()}</p>}
+            {dashboardError && <p className="dashboard-error" role="alert">{dashboardError}</p>}
+
             <section className="overview-grid">
               <article className="overview-card">
                 <p className="card-label">Total Scans</p>
                 <h2>{dashboardLoading ? '...' : totalScans}</h2>
                 <p className="card-note">
-                  {!apikey.trim()
-                    ? 'Enter your API key in Scan Center'
-                    : !historyLoaded && dashboardLoading
-                    ? 'Loading scan history...'
-                    : totalScans === 0
-                    ? 'No scan history available'
-                    : 'Recorded security assessments'}
+                  {!apikey.trim() ? 'Enter your API key in Scan Center' : !historyLoaded && dashboardLoading ? 'Loading...' : 'Recorded scans'}
                 </p>
               </article>
 
               <article className="overview-card">
                 <p className="card-label">Findings</p>
                 <h2>{dashboardLoading ? '...' : totalFindings}</h2>
-                <p className="card-note">
-                  {totalScans === 0
-                    ? 'Run a scan to discover findings'
-                    : 'Findings in recorded scans'}
-                </p>
+                <p className="card-note">{totalScans === 0 ? 'Run a scan to discover findings' : 'Findings in recorded scans'}</p>
               </article>
 
               <article className="overview-card">
                 <p className="card-label">Scanners</p>
                 <h2>{dashboardLoading ? '...' : scannerCount ?? '-'}</h2>
-                <p className="card-note">
-                  {scannerCount === null
-                    ? 'Scanner information unavailable'
-                    : 'Registered security plugins'}
-                </p>
+                <p className="card-note">{scannerCount === null ? 'Unavailable' : 'Registered security plugins'}</p>
               </article>
 
               <article className="overview-card">
@@ -464,64 +540,13 @@ function App() {
                   {dashboardLoading
                     ? 'Loading...'
                     : latestScan
-                    ? String(latestScan.status ?? 'Recorded')
-                        .replaceAll('_', ' ')
-                        .replace(/\b\w/g, (letter) => letter.toUpperCase())
+                    ? String(latestScan.status ?? 'Recorded').replaceAll('_', ' ')
                     : 'No scans yet'}
                 </h2>
                 <p className="card-note">
-                  {latestScan
-                    ? `${latestScan.scanner ?? 'Full Pipeline'} · ${
-                        latestScan.target ?? latestScan.target_url ?? 'Target unavailable'
-                      }`
-                    : 'Run a scan to see activity here'}
+                  {latestScan ? `${latestScan.scanner ?? 'Full Pipeline'} · ${latestScan.target ?? latestScan.target_url ?? 'Target unavailable'}` : 'Run a scan to see activity'}
                 </p>
               </article>
-            </section>
-
-            <section className="panel">
-              <div className="panel-heading">
-                <div>
-                  <h2>Welcome to SENTINALX</h2>
-                  <p>Choose a workspace from the navigation above.</p>
-                </div>
-                <span className="panel-icon">SX</span>
-              </div>
-
-              <div className="workspace-grid">
-                <button
-                  type="button"
-                  className="workspace-card"
-                  onClick={() => setActivePage('scans')}
-                >
-                  <span className="workspace-symbol">01</span>
-                  <h3>Scan Center</h3>
-                  <p>Run solo domain tools or Full Scan pipeline.</p>
-                  <span className="workspace-action">Explore workspace →</span>
-                </button>
-
-                <button
-                  type="button"
-                  className="workspace-card"
-                  onClick={() => setActivePage('credentials')}
-                >
-                  <span className="workspace-symbol">02</span>
-                  <h3>Credential Audit</h3>
-                  <p>Access supported hash auditing workflows.</p>
-                  <span className="workspace-action">Explore workspace →</span>
-                </button>
-
-                <button
-                  type="button"
-                  className="workspace-card"
-                  onClick={() => setActivePage('history')}
-                >
-                  <span className="workspace-symbol">03</span>
-                  <h3>Scan History</h3>
-                  <p>Review past assessments and compare results.</p>
-                  <span className="workspace-action">Explore workspace →</span>
-                </button>
-              </div>
             </section>
           </>
         )}
@@ -536,7 +561,6 @@ function App() {
               </div>
             </div>
 
-            {/* Grouped Domain Tool Selector */}
             {Object.entries(groupedTools).map(([cat, tools]) => (
               <div key={cat} className="domain-section">
                 <div className="domain-title">{DOMAIN_NAMES[cat] || cat}</div>
@@ -564,7 +588,6 @@ function App() {
               </div>
             ))}
 
-            {/* Full Scan Pipeline Section */}
             <div className="domain-section">
               <div className="domain-title">Automated Orchestration</div>
               <div className="tool-selector-grid">
@@ -589,130 +612,77 @@ function App() {
                     Selected Solo Tool
                     <input type="text" value={scanner.toUpperCase()} readOnly />
                   </label>
-
                   <label>
                     Scan Profile ({scanner})
-                    <select
-                      value={scanType}
-                      onChange={(event) => setScanType(event.target.value)}
-                    >
+                    <select value={scanType} onChange={(e) => setScanType(e.target.value)}>
                       {availableScanTypes.map((type) => (
-                        <option key={type} value={type}>
-                          {type}
-                        </option>
+                        <option key={type} value={type}>{type}</option>
                       ))}
                     </select>
                   </label>
 
-                  {/* Advanced Options for Tcpdump */}
                   {scanner === 'tcpdump' && (
                     <>
-                      <label>
-                        Packet Count (-c)
-                        <input
-                          type="number"
-                          placeholder="50"
-                          value={tcpdumpCount}
-                          onChange={(e) => setTcpdumpCount(e.target.value)}
-                        />
-                      </label>
-                      <label>
-                        Network Interface (-i)
-                        <input
-                          type="text"
-                          placeholder="eth0 or lo"
-                          value={tcpdumpInterface}
-                          onChange={(e) => setTcpdumpInterface(e.target.value)}
-                        />
-                      </label>
-                      <label>
-                        Filter Expression
-                        <input
-                          type="text"
-                          placeholder="port 80 or icmp"
-                          value={tcpdumpExpression}
-                          onChange={(e) => setTcpdumpExpression(e.target.value)}
-                        />
-                      </label>
+                      <label>Packet Count (-c)<input type="number" placeholder="50" value={tcpdumpCount} onChange={(e) => setTcpdumpCount(e.target.value)} /></label>
+                      <label>Network Interface (-i)<input type="text" placeholder="eth0 or lo" value={tcpdumpInterface} onChange={(e) => setTcpdumpInterface(e.target.value)} /></label>
+                      <label>Filter Expression<input type="text" placeholder="port 80 or icmp" value={tcpdumpExpression} onChange={(e) => setTcpdumpExpression(e.target.value)} /></label>
                     </>
                   )}
 
-                  {/* Advanced Options for Enum4linux */}
                   {scanner === 'enum4linux' && (
                     <>
-                      <label>
-                        Username (-u)
-                        <input
-                          type="text"
-                          placeholder="administrator"
-                          value={enumUsername}
-                          onChange={(e) => setEnumUsername(e.target.value)}
-                        />
-                      </label>
-                      <label>
-                        Password (-p)
-                        <input
-                          type="password"
-                          placeholder="password123"
-                          value={enumPassword}
-                          onChange={(e) => setEnumPassword(e.target.value)}
-                        />
-                      </label>
-                      <label>
-                        RID Range (-R)
-                        <input
-                          type="text"
-                          placeholder="500-550,1000-1050"
-                          value={enumRidRange}
-                          onChange={(e) => setEnumRidRange(e.target.value)}
-                        />
-                      </label>
+                      <label>Username (-u)<input type="text" placeholder="administrator" value={enumUsername} onChange={(e) => setEnumUsername(e.target.value)} /></label>
+                      <label>Password (-p)<input type="password" placeholder="password123" value={enumPassword} onChange={(e) => setEnumPassword(e.target.value)} /></label>
+                      <label>Workgroup (-w)<input type="text" placeholder="WORKGROUP" value={enumWorkgroup} onChange={(e) => setEnumWorkgroup(e.target.value)} /></label>
+                      <label>RID Range (-R)<input type="text" placeholder="500-550,1000-1050" value={enumRidRange} onChange={(e) => setEnumRidRange(e.target.value)} /></label>
+                      <label>Extra CLI Flags<input type="text" placeholder="-U -S -G" value={enumExtraFlags} onChange={(e) => setEnumExtraFlags(e.target.value)} /></label>
+                      <label><input type="checkbox" checked={enumDetailed} onChange={(e) => setEnumDetailed(e.target.checked)} />Detailed output (-d)</label>
                     </>
                   )}
                 </>
               )}
 
+              {scanner === 'hydra' && (
+                <>
+                  <label>Userlist (in data/wordlists)<input type="text" value={hydraUserlist} onChange={(e) => setHydraUserlist(e.target.value)} /></label>
+                  <label>Passlist (in data/wordlists)<input type="text" value={hydraPasslist} onChange={(e) => setHydraPasslist(e.target.value)} /></label>
+                  <label>Tasks (-t, 1-8)<input type="number" min="1" max="8" value={hydraTasks} onChange={(e) => setHydraTasks(e.target.value)} /></label>
+                  <label>Timeout (seconds)<input type="number" min="5" value={hydraTimeout} onChange={(e) => setHydraTimeout(e.target.value)} /></label>
+                  <label>Port<input type="number" value={hydraPort} onChange={(e) => setHydraPort(e.target.value)} /></label>
+                  {scanType === 'http_form' && (
+                    <>
+                      <label>Form Path<input type="text" value={hydraFormPath} onChange={(e) => setHydraFormPath(e.target.value)} /></label>
+                      <label>Form Body<input type="text" value={hydraFormBody} onChange={(e) => setHydraFormBody(e.target.value)} /></label>
+                      <label>Failure Marker<input type="text" value={hydraFailMarker} onChange={(e) => setHydraFailMarker(e.target.value)} /></label>
+                    </>
+                  )}
+                  {scanType === 'ssh' && (
+                    <label>
+                      <input type="checkbox" checked={hydraLegacySshMac} onChange={(e) => setHydraLegacySshMac(e.target.checked)} />
+                      Enable legacy SSH MACs (lab override; depends on host libssh build)
+                    </label>
+                  )}
+                  <label>
+                    <input type="checkbox" checked={hydraConfirmLabScope} onChange={(e) => setHydraConfirmLabScope(e.target.checked)} />
+                    Confirm authorized lab scope (confirm_lab_scope)
+                  </label>
+                </>
+              )}
+
               <label>
                 Authorized target
-                <input
-                  type="text"
-                  value={target}
-                  onChange={(event) => setTarget(event.target.value)}
-                  placeholder={
-                    scanMode === 'full'
-                      ? '127.0.0.1 or example.com'
-                      : selectedScannerObj?.target_type === 'web'
-                      ? 'http://127.0.0.1:8000'
-                      : selectedScannerObj?.name === 'tcpdump'
-                      ? 'lo or eth0'
-                      : '127.0.0.1'
-                  }
-                  required
-                />
+                <input type="text" value={target} onChange={(e) => setTarget(e.target.value)} placeholder="192.168.10.11" required />
               </label>
 
               <label>
                 API key
-                <input
-                  type="password"
-                  value={apikey}
-                  onChange={(event) => handleApiKeyChange(event.target.value)}
-                  placeholder="Enter SENTINALX_API_KEY"
-                  autoComplete="off"
-                  required
-                />
+                <input type="password" value={apikey} onChange={(e) => handleApiKeyChange(e.target.value)} placeholder="Enter SENTINALX_API_KEY" autoComplete="off" required />
               </label>
 
               {error && <p role="alert">{error}</p>}
 
               <button type="submit" disabled={loading}>
-                {loading
-                  ? scanMode === 'full'
-                    ? 'Running Full Scan Pipeline…'
-                    : `Running ${scanner.toUpperCase()}…`
-                  : scanMode === 'full'
-                  ? 'Launch Full Scan Pipeline'
-                  : `Run Solo ${scanner.toUpperCase()} Scan`}
+                {loading ? 'Running scan…' : scanMode === 'full' ? 'Launch Full Scan Pipeline' : `Run Solo ${scanner.toUpperCase()} Scan`}
               </button>
             </form>
 
@@ -734,26 +704,15 @@ function App() {
                       <article className="history-item" key={f.finding_id || f.id || idx}>
                         <div className="history-record-top">
                           <div>
-                            <span className="history-id">
-                              {(f.scanner || scanner).toUpperCase()} ·{' '}
-                              {f.finding_id || f.id || `#${idx + 1}`}
-                            </span>
+                            <span className="history-id">{(f.scanner || scanner).toUpperCase()} · {f.finding_id || `#${idx + 1}`}</span>
                             <h3>{f.title}</h3>
                           </div>
-                          <span
-                            className={`history-status status-${String(
-                              f.severity || 'info'
-                            ).toLowerCase()}`}
-                          >
+                          <span className={`history-status status-${String(f.severity || 'info').toLowerCase()}`}>
                             {f.severity || 'Info'}
                           </span>
                         </div>
                         <p>{f.description}</p>
-                        {f.recommendation && (
-                          <p className="card-note">
-                            <strong>Remediation:</strong> {f.recommendation}
-                          </p>
-                        )}
+                        {f.recommendation && <p className="card-note"><strong>Remediation:</strong> {f.recommendation}</p>}
                       </article>
                     ))}
                   </div>
@@ -761,9 +720,7 @@ function App() {
                   <p className="history-muted">No security findings reported for this scan.</p>
                 )}
 
-                {showRawJson && (
-                  <pre className="scan-result">{JSON.stringify(scanResult, null, 2)}</pre>
-                )}
+                {showRawJson && <pre className="scan-result">{JSON.stringify(scanResult, null, 2)}</pre>}
               </div>
             )}
           </section>
@@ -778,14 +735,15 @@ function App() {
                 <p>Inspect authorized hashes and run credential-security checks.</p>
               </div>
             </div>
+
             <form className="scan-form" onSubmit={handleCredentialSubmit}>
               <div className="form-group">
                 <label htmlFor="credentialType">Audit type</label>
                 <select
                   id="credentialType"
                   value={credentialType}
-                  onChange={(event) => {
-                    setCredentialType(event.target.value)
+                  onChange={(e) => {
+                    setCredentialType(e.target.value)
                     setCredentialError('')
                     setCredentialResult(null)
                   }}
@@ -795,70 +753,94 @@ function App() {
                   <option value="john">John the Ripper audit</option>
                 </select>
               </div>
+
               <div className="form-group">
-                <label htmlFor="credentialTarget">Target / description</label>
+                <label htmlFor="credentialTarget">Target / hash</label>
                 <input
                   id="credentialTarget"
                   value={credentialTarget}
-                  onChange={(event) => setCredentialTarget(event.target.value)}
-                  placeholder="Describe the authorized audit"
+                  onChange={(e) => setCredentialTarget(e.target.value)}
+                  placeholder="Paste hash or audit label"
                   required
                 />
               </div>
+
               {credentialType !== 'hash_identification' && (
                 <>
                   <div className="form-group">
                     <label htmlFor="hashFile">Hash file path</label>
-                    <input
-                      id="hashFile"
-                      value={hashfile}
-                      onChange={(event) => setHashFile(event.target.value)}
-                      placeholder="data/credential_inputs/hashes.txt"
-                      required
-                    />
+                    <input id="hashFile" value={hashfile} onChange={(e) => setHashFile(e.target.value)} placeholder="data/credential_inputs/hashes.txt" required />
                   </div>
                   <div className="form-group">
                     <label htmlFor="wordlist">Wordlist path</label>
-                    <input
-                      id="wordlist"
-                      value={wordlist}
-                      onChange={(event) => setWordlist(event.target.value)}
-                      placeholder="data/credential_inputs/wordlist.txt"
-                      required
-                    />
+                    <input id="wordlist" value={wordlist} onChange={(e) => setWordlist(e.target.value)} placeholder="data/credential_inputs/wordlist.txt" required />
                   </div>
                 </>
               )}
+
               {credentialType === 'hashcat' && (
                 <div className="form-group">
                   <label htmlFor="hashmode">Hashcat Mode</label>
-                  <input
-                    id="hashmode"
-                    type="number"
-                    min="0"
-                    value={hashmode}
-                    onChange={(event) => setHashMode(event.target.value)}
-                    placeholder="0"
-                    required
-                  />
-                  <p className="field-help">
-                    Enter the Hashcat mode appropriate for your authorized hash audit.
-                  </p>
+                  <input id="hashmode" type="number" min="0" value={hashmode} onChange={(e) => setHashMode(e.target.value)} required />
                 </div>
               )}
+
               <button type="submit" disabled={credentialLoading}>
                 {credentialLoading ? 'Running audit…' : 'Run audit'}
               </button>
             </form>
-            {credentialError && (
-              <p className="history-error" role="alert">
-                {credentialError}
-              </p>
-            )}
+
+            {credentialError && <p className="history-error" role="alert">{credentialError}</p>}
+
             {credentialResult && (
               <section className="history-details">
-                <h2>Audit Results</h2>
-                <pre className="scan-result">{JSON.stringify(credentialResult, null, 2)}</pre>
+                <div className="history-panel-heading">
+                  <div>
+                    <h2>Audit Results · {credentialResult.status || 'COMPLETED'}</h2>
+                    <p className="card-note">
+                      Showing {visibleCandidates.length} of {credentialCandidates.length} matches (heuristic estimate, not cryptographic proof)
+                    </p>
+                  </div>
+                  <div className="dashboard-actions">
+                    {credentialCandidates.length > 5 && (
+                      <button type="button" onClick={() => setShowAllHashMatches((prev) => !prev)}>
+                        {showAllHashMatches ? 'Show Top 5' : `Show All (${credentialCandidates.length})`}
+                      </button>
+                    )}
+                    <button type="button" onClick={() => setShowCredentialJson((prev) => !prev)}>
+                      {showCredentialJson ? 'Hide Raw JSON' : 'Show Raw JSON'}
+                    </button>
+                  </div>
+                </div>
+
+                {visibleCandidates.length > 0 ? (
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>Candidate</th>
+                        <th>Est. Match</th>
+                        <th>Tier</th>
+                        <th>Hashcat</th>
+                        <th>John</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {visibleCandidates.map((item) => (
+                        <tr key={item.key}>
+                          <td>{item.hashType}</td>
+                          <td>{item.matchPercent}%</td>
+                          <td>{item.tier}</td>
+                          <td>{item.hashcat}</td>
+                          <td>{item.john}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                ) : (
+                  <p className="history-muted">No hash pattern matches returned.</p>
+                )}
+
+                {showCredentialJson && <pre className="scan-result">{JSON.stringify(credentialResult, null, 2)}</pre>}
               </section>
             )}
           </section>
@@ -876,162 +858,79 @@ function App() {
                 {historyLoading ? 'Loading...' : 'Refresh History'}
               </button>
             </div>
-            {historyError && (
-              <p className="history-error" role="alert">
-                {historyError}
-              </p>
-            )}
+
+            {historyError && <p className="history-error" role="alert">{historyError}</p>}
             {historyLoading && <p className="history-muted">Loading scan records...</p>}
+
             {!historyLoading && !historyError && history.length === 0 && (
               <div className="history-empty">
                 <h3>No scans recorded yet</h3>
                 <p>Run a scan from Scan Center to populate your history.</p>
               </div>
             )}
+
             {history.length > 0 && (
               <>
-                <div className="history-summary">
-                  <div>
-                    <span>Total records</span>
-                    <strong>{history.length}</strong>
-                  </div>
-                  <div>
-                    <span>Completed</span>
-                    <strong>
-                      {
-                        history.filter((scan) => {
-                          const status = String(scan.status ?? '').toLowerCase()
-                          return status === 'completed' || status === 'success'
-                        }).length
-                      }
-                    </strong>
-                  </div>
-                  <div>
-                    <span>With errors</span>
-                    <strong>{history.filter((scan) => Boolean(scan.error)).length}</strong>
-                  </div>
-                </div>
                 <div className="history-records">
-                  {history.map((scan, index) => (
-                    <article className="history-item" key={scan.id ?? scan.scan_id ?? index}>
-                      <div className="history-record-top">
-                        <div>
-                          <span className="history-id">
-                            SCAN #{scan.id ?? scan.scan_id ?? '—'}
+                  {history.map((scan, index) => {
+                    const scanId = scan.id ?? scan.scan_id
+                    return (
+                      <article className="history-item" key={scanId ?? index}>
+                        <div className="history-record-top">
+                          <div>
+                            <span className="history-id">SCAN #{scanId ?? '—'}</span>
+                            <h3>{scan.target ?? scan.target_url ?? 'Unknown target'}</h3>
+                          </div>
+                          <span className={`history-status status-${String(scan.status ?? 'unknown').toLowerCase()}`}>
+                            {scan.status ?? 'Unknown'}
                           </span>
-                          <h3>{scan.target ?? scan.target_url ?? 'Unknown target'}</h3>
                         </div>
-                        <span
-                          className={`history-status status-${String(
-                            scan.status ?? 'unknown'
-                          ).toLowerCase()}`}
-                        >
-                          {scan.status ?? 'Unknown'}
-                        </span>
-                      </div>
-                      <div className="history-metadata">
-                        <div>
-                          <span>Scanner</span>
-                          <strong>{scan.scanner ?? scan.tool ?? 'Full Pipeline'}</strong>
-                        </div>
-                        <div>
-                          <span>Scan type</span>
-                          <strong>{scan.scan_type ?? 'full'}</strong>
-                        </div>
-                        <div>
-                          <span>Date</span>
-                          <strong>{scan.timestamp ?? 'Unknown'}</strong>
-                        </div>
-                        <div>
-                          <span>Duration</span>
-                          <strong>{scan.duration ?? scan.total_duration ?? 'Unknown'}</strong>
-                        </div>
-                      </div>
-                      <div className="history-record-actions">
-                        <button
-                          type="button"
-                          onClick={() => loadScanDetails(scan.id ?? scan.scan_id)}
-                        >
-                          View details
-                        </button>
-                        <label className="history-select">
-                          <input
-                            type="checkbox"
-                            checked={
-                              String(comparisonIds.previous_id) ===
-                                String(scan.id ?? scan.scan_id) ||
-                              String(comparisonIds.current_id) === String(scan.id ?? scan.scan_id)
-                            }
-                            onChange={(event) => {
-                              const checked = event.target.checked
-                              const scanId = scan.id ?? scan.scan_id
-                              if (!checked) {
-                                setComparisonIds((ids) => ({
-                                  previous_id:
-                                    String(ids.previous_id) === String(scanId)
-                                      ? ''
-                                      : ids.previous_id,
-                                  current_id:
-                                    String(ids.current_id) === String(scanId) ? '' : ids.current_id,
-                                }))
-                                setComparisonResult(null)
-                                setComparisonError('')
-                                return
-                              }
-                              setComparisonIds((ids) => {
-                                if (!ids.previous_id) {
-                                  return { ...ids, previous_id: String(scanId) }
+                        <div className="history-record-actions">
+                          <button type="button" onClick={() => loadScanDetails(scanId)}>View details</button>
+                          <label className="history-select">
+                            <input
+                              type="checkbox"
+                              checked={String(comparisonIds.previous_id) === String(scanId) || String(comparisonIds.current_id) === String(scanId)}
+                              onChange={(e) => {
+                                const checked = e.target.checked
+                                if (!checked) {
+                                  setComparisonIds((ids) => ({
+                                    previous_id: String(ids.previous_id) === String(scanId) ? '' : ids.previous_id,
+                                    current_id: String(ids.current_id) === String(scanId) ? '' : ids.current_id,
+                                  }))
+                                  return
                                 }
-                                if (!ids.current_id) {
-                                  return { ...ids, current_id: String(scanId) }
-                                }
-                                return { previous_id: String(scanId), current_id: '' }
-                              })
-                              setComparisonResult(null)
-                              setComparisonError('')
-                            }}
-                          />
-                          Select to compare
-                        </label>
-                      </div>
-                    </article>
-                  ))}
+                                setComparisonIds((ids) => {
+                                  if (!ids.previous_id) return { ...ids, previous_id: String(scanId) }
+                                  if (!ids.current_id) return { ...ids, current_id: String(scanId) }
+                                  return { previous_id: String(scanId), current_id: '' }
+                                })
+                              }}
+                            />
+                            Select to compare
+                          </label>
+                        </div>
+                      </article>
+                    )
+                  })}
                 </div>
+
                 <section className="history-comparison">
-                  <div>
-                    <h2>Compare scans</h2>
-                    <p>Select two scans above, then compare their findings.</p>
-                  </div>
-                  <div className="comparison-selected">
-                    <span>Previous: {comparisonIds.previous_id || 'Not selected'}</span>
-                    <span>Current: {comparisonIds.current_id || 'Not selected'}</span>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={compareScanHistory}
-                    disabled={!comparisonIds.previous_id || !comparisonIds.current_id}
-                  >
+                  <button type="button" onClick={compareScanHistory} disabled={!comparisonIds.previous_id || !comparisonIds.current_id}>
                     Compare Selected Scans
                   </button>
-                  {comparisonError && (
-                    <p className="history-error" role="alert">
-                      {comparisonError}
-                    </p>
-                  )}
-                  {comparisonResult && (
-                    <pre className="scan-result">{JSON.stringify(comparisonResult, null, 2)}</pre>
-                  )}
+                  {comparisonError && <p className="history-error" role="alert">{comparisonError}</p>}
+                  {comparisonResult && <pre className="scan-result">{JSON.stringify(comparisonResult, null, 2)}</pre>}
                 </section>
               </>
             )}
-            {detailsLoading && <p className="history-muted">Loading scan details....</p>}
+
+            {detailsLoading && <p className="history-muted">Loading scan details...</p>}
             {selectedScan && (
               <section className="history-details">
                 <div className="history-panel-heading">
                   <h2>Scan details - #{selectedScan.id ?? selectedScan.scan_id ?? '-'}</h2>
-                  <button type="button" onClick={() => setSelectedScan(null)}>
-                    Close
-                  </button>
+                  <button type="button" onClick={() => setSelectedScan(null)}>Close</button>
                 </div>
                 <pre className="scan-result">{JSON.stringify(selectedScan, null, 2)}</pre>
               </section>

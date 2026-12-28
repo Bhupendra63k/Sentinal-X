@@ -7,6 +7,11 @@ HOSTNAME_PATTERN = re.compile(
     r"(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)"
     r"(?:\.(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?))*\.?$"
 )
+def validate_scanner_target(scanner_name: str, target: str) -> str:
+    validated = validate_target(target)
+    if scanner_name == "gobuster" and not validated.startswith(("http://", "https://")):
+        raise ValueError("Gobuster target must be an HTTP or HTTPS URL.")
+    return validated
 
 def validate_target(value:str) -> str:
     value=value.strip()

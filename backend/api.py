@@ -1,17 +1,28 @@
+from contextlib import asynccontextmanager
 import logging
 import os
 from pathlib import Path
 import secrets
 import uuid
 from uuid import UUID
-from scanners.reconnaissance.whatweb.whatweb_scanner import WhatwebScanner
-from scanners.enumeration.enum4linux.enum4linux_scanner import Enum4linuxScanner
-from scanners.social_engineering.setoolkit.set_scanner import SetoolkitScanner
-from fastapi.responses import PlainTextResponse,JSONResponse
+from scanners.web.gobuster.gobuster_scanner import GobusterScanner
+from scanners.auth.hydra.hydra_scanner import HydraScanner
 from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse, PlainTextResponse
 from sqlalchemy.orm import Session
 from backend.db import get_db, init_db
+from importlib import import_module
+
+logger = logging.getLogger(__name__)
+
+try:
+    CredentialScanner = import_module(
+        "scanners.credential_security.credential_scanner"
+    ).CredentialScanner
+except Exception:
+    logger.exception("Failed to import CredentialScanner")
+    CredentialScanner = None
 from backend.scan_repository import ScanRepository
 from backend.scanner_registry import get_scanner_metadata
 from backend.scanner_target_validation import validate_scanner_target
@@ -20,25 +31,26 @@ from core.scan_orchestrator import ScanOrchestrator
 from core.scanner_manager import ScannerManager
 from core.target_normalizer import TargetNormalizer
 from history.scan_history import ScanHistory
-from scanners.credential_security.credential_scanner import CredentialScanner
+from scanners.enumeration.enum4linux.enum4linux_scanner import Enum4linuxScanner
 from scanners.network.hping3.hping3_scanner import Hping3Scanner
 from scanners.network.tcpdump.tcpdump_scanner import TcpdumpScanner
 from scanners.reconnaissance.Nikto.nikto_scanner import NiktoScanner
 from scanners.reconnaissance.nmap.nmap_scanner import NmapScanner
 from scanners.reconnaissance.nuclei.nuclei_scanner import NucleiScanner
+from scanners.reconnaissance.whatweb.whatweb_scanner import WhatwebScanner
 
 # ---------------------------------------------------------
 # Logging & Configuration
 # ---------------------------------------------------------
-logger = logging.getLogger(__name__)
 
 CREDENTIAL_INPUT_DIR = (
     Path(__file__).resolve().parents[1] / "data" / "credential_inputs"
 )
+ENVELOPE_KEYS = {"scanner", "scan_type", "target"}
 
 
 # ---------------------------------------------------------
-# Security & Dependencies
+# Security & Helpers
 # ---------------------------------------------------------
 def require_api_key(
     api_key: str | None = Header(default=None, alias="X-API-KEY"),
@@ -73,15 +85,89 @@ def validate_credential_input_path(file_path: str | None, label: str) -> str | N
         return str(resolved_path)
     except (OSError, ValueError, RuntimeError):
         raise HTTPException(status_code=400, detail=f"Invalid {label} path.")
+HASH_PRIORITY_SCORES = {
+    "MD5": 92,
+    "NTLM": 92,
+    "MD4": 78,
+    "LM": 78,
+    "SHA-1": 85,
+    "SHA-256": 85,
+    "SHA-512": 85,
+}
+
+
+def _compact_hash_identification_result(result: dict, limit: int = 5) -> dict:
+    findings = result.get("findings") or []
+    ranked = []
+
+    for f in findings:
+        evidence = str(f.get("evidence") or "")
+        parts = {}
+        for chunk in evidence.split(","):
+            if ":" in chunk:
+                k, v = chunk.split(":", 1)
+                parts[k.strip()] = v.strip()
+
+        hash_type = parts.get("Hash Type") or f.get("finding_id") or "Unknown"
+        raw_hc = parts.get("Hashcat", "")
+        raw_john = parts.get("John", "")
+        hashcat = None if raw_hc in ("", "None") else raw_hc
+        john = None if raw_john in ("", "None") else raw_john
+
+        upper = hash_type.upper()
+        is_variant = "$" in hash_type or any(
+            token in upper for token in ("DOUBLE", "HMAC", "UNICODE", "SALT", "STRTOUPPER")
+        )
+        score = HASH_PRIORITY_SCORES.get(upper, 24 if is_variant else 52)
+        if hashcat:
+            score += 4
+        if john:
+            score += 2
+
+        ranked.append(
+            {
+                "hash_type": hash_type,
+                "match_percent": min(96, score),
+                "hashcat": hashcat,
+                "john": john,
+            }
+        )
+
+    ranked.sort(key=lambda item: (-item["match_percent"], item["hash_type"]))
+    first = findings[0] if findings else {}
+
+    return {
+        "scan_id": result.get("scan_id"),
+        "status": result.get("status", "COMPLETED"),
+        "duration": result.get("duration", 0),
+        "timestamp": result.get("timestamp"),
+        "target": first.get("target") or result.get("target"),
+        "top_matches": ranked[:limit],
+        "recommendation": first.get(
+            "recommendation",
+            "Verify the hash type and ensure that it is not a sensitive credential.",
+        ),
+        "error": result.get("error"),
+    }
+
+def _strip_envelope_keys(payload: dict) -> dict:
+    return {k: v for k, v in payload.items() if k not in ENVELOPE_KEYS}
 
 
 # ---------------------------------------------------------
 # App Initialization & Registry Setup
 # ---------------------------------------------------------
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    init_db()
+    yield
+
+
 app = FastAPI(
     title="SentinalX API",
     version="1.0.0",
     description="API for the SentinalX Modular Security Scanning Framework",
+    lifespan=lifespan,
 )
 
 app.add_middleware(
@@ -97,21 +183,16 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-@app.on_event("startup")
-def on_startup():
-    init_db()
-
 scanner_manager = ScannerManager()
 scanner_manager.register_scanner(NmapScanner())
 scanner_manager.register_scanner(NiktoScanner())
 scanner_manager.register_scanner(NucleiScanner())
-scanner_manager.register_scanner(CredentialScanner())
 scanner_manager.register_scanner(TcpdumpScanner())
 scanner_manager.register_scanner(Hping3Scanner())
 scanner_manager.register_scanner(WhatwebScanner())
 scanner_manager.register_scanner(Enum4linuxScanner())
-scanner_manager.register_scanner(SetoolkitScanner())
-
+scanner_manager.register_scanner(GobusterScanner())
+scanner_manager.register_scanner(HydraScanner())
 orchestrator = ScanOrchestrator(scanner_manager)
 scan_history = ScanHistory()
 
@@ -121,7 +202,22 @@ scan_history = ScanHistory()
 # ---------------------------------------------------------
 @app.get("/api/v1/scanners")
 def get_scanners():
-    return {"scanners": scanner_manager.get_all_metadata()}
+    base_metadata = scanner_manager.get_all_metadata()
+    registry_metadata = get_scanner_metadata()
+    merged_by_name = {item["name"]: dict(item) for item in base_metadata}
+
+    for reg_item in registry_metadata:
+        name = reg_item.get("name")
+        if not name:
+            continue
+        if name in merged_by_name:
+            for key, value in reg_item.items():
+                if value and not merged_by_name[name].get(key):
+                    merged_by_name[name][key] = value
+        else:
+            merged_by_name[name] = dict(reg_item)
+
+    return {"scanners": list(merged_by_name.values())}
 
 
 # ---------------------------------------------------------
@@ -143,18 +239,15 @@ def start_scan(request: ScanRequest):
     scanner_info = next(
         (s for s in scanner_metadata if s["name"] == request.scanner), None
     )
-
-    # Fallback check if scan_type is valid for the registered scanner instance
     scanner_instance = scanner_manager.get_scanner(request.scanner)
-    if scanner_info is None or (
-        request.scan_type not in scanner_info.get("scan_types", [])
-        and request.scan_type not in getattr(scanner_instance, "scan_types", [])
-    ):
-        raise HTTPException(
-            status_code=400,
-            detail=f"Invalid scan type '{request.scan_type}' for scanner '{request.scanner}'",
-        )
-    if scanner_info is None or request.scan_type not in scanner_info["scan_types"]:
+
+    valid_types = set(scanner_info.get("scan_types", []) if scanner_info else [])
+    valid_types.update(getattr(scanner_instance, "scan_types", []) or [])
+    scan_commands = getattr(scanner_instance, "scan_commands", None)
+    if isinstance(scan_commands, dict):
+        valid_types.update(scan_commands.keys())
+
+    if scanner_info is None or request.scan_type not in valid_types:
         raise HTTPException(
             status_code=400,
             detail=f"Invalid scan type '{request.scan_type}' for scanner '{request.scanner}'",
@@ -166,20 +259,27 @@ def start_scan(request: ScanRequest):
         raise HTTPException(status_code=400, detail=str(e))
 
     try:
-        result = scanner_manager.start_scan(
-            request.scanner, request.scan_type, validated_target
+        scan_kwargs = {}
+        if getattr(request, "options", None):
+            scan_kwargs["options"] = request.options
+
+        raw_result = scanner_manager.start_scan(
+            request.scanner, request.scan_type, validated_target, **scan_kwargs
         )
-        if not isinstance(result, dict):
+        if not isinstance(raw_result, dict):
             failure_result = {
                 "scan_id": str(uuid.uuid4()),
-                "scanner": request.scanner,
-                "scan_type": request.scan_type,
-                "target": validated_target,
                 "status": "FAILED",
                 "findings": [],
                 "error": "Scanner returned no valid result.",
             }
-            scan_history.save_scan(failure_result)
+            history_result = {
+                **failure_result,
+                "scanner": request.scanner,
+                "scan_type": request.scan_type,
+                "target": validated_target,
+            }
+            scan_history.save_scan(history_result)
             return {
                 "scanner": request.scanner,
                 "scan_type": request.scan_type,
@@ -187,17 +287,20 @@ def start_scan(request: ScanRequest):
                 "result": failure_result,
             }
 
-        history_result = dict(result)
-        history_result.setdefault("scanner", request.scanner)
-        history_result.setdefault("scan_type", request.scan_type)
-        history_result.setdefault("target", validated_target)
+        clean_result = _strip_envelope_keys(raw_result)
+        history_result = {
+            **clean_result,
+            "scanner": request.scanner,
+            "scan_type": request.scan_type,
+            "target": validated_target,
+        }
         scan_history.save_scan(history_result)
 
         return {
             "scanner": request.scanner,
             "scan_type": request.scan_type,
             "target": request.target,
-            "result": result,
+            "result": clean_result,
         }
     except Exception:
         logger.exception("Individual scan execution failed")
@@ -211,8 +314,12 @@ def start_scan(request: ScanRequest):
 def start_full_scan(request: FullScanRequest, db: Session = Depends(get_db)):
     try:
         targets = TargetNormalizer().normalize(request.target)
-        host_target = validate_scanner_target("hping3", targets.get("host_target") or targets.get("nmap_target"))
-        nmap_target = validate_scanner_target("nmap", targets.get("nmap_target") or targets.get("host_target"))
+        host_target = validate_scanner_target(
+            "hping3", targets.get("host_target") or targets.get("nmap_target")
+        )
+        nmap_target = validate_scanner_target(
+            "nmap", targets.get("nmap_target") or targets.get("host_target")
+        )
         web_target = validate_scanner_target("nikto", targets.get("web_target"))
         validate_scanner_target("nuclei", web_target)
 
@@ -232,13 +339,15 @@ def start_full_scan(request: FullScanRequest, db: Session = Depends(get_db)):
         for execution in result.get("execution_results", []):
             scanner_result = execution.get("result")
             if isinstance(scanner_result, dict):
-                history_result = dict(scanner_result)
-                history_result["scanner"] = execution.get("scanner_name", "Unknown")
-                history_result["scan_type"] = execution.get("scan_type", "Unknown")
-                history_result["target"] = execution.get("target", request.target)
-                history_result["duration"] = execution.get("duration", 0.0)
-                history_result["status"] = execution.get("status", "Unknown")
-                history_result["error"] = execution.get("error")
+                history_result = {
+                    **_strip_envelope_keys(scanner_result),
+                    "scanner": execution.get("scanner_name", "Unknown"),
+                    "scan_type": execution.get("scan_type", "Unknown"),
+                    "target": execution.get("target", request.target),
+                    "duration": execution.get("duration", 0.0),
+                    "status": execution.get("status", "Unknown"),
+                    "error": execution.get("error"),
+                }
                 scan_history.save_scan(history_result)
 
         db_record = ScanRepository.create_pipeline_scan(db, request.target, result)
@@ -271,7 +380,6 @@ def start_credential_scan(request: CredentialScanRequest):
                 status_code=400,
                 detail="Hashcat requires hash_file, mode, and wordlist.",
             )
-
     if request.scan_type == "john":
         if not request.hash_file or not request.wordlist:
             raise HTTPException(
@@ -285,28 +393,48 @@ def start_credential_scan(request: CredentialScanRequest):
         wordlist = validate_credential_input_path(request.wordlist, "wordlist")
 
     try:
-        result = orchestrator.run_credential_scan(
+        raw_result = orchestrator.run_credential_scan(
             scan_type=request.scan_type,
             target=request.target,
             hash_file=hash_file,
             wordlist=wordlist,
             mode=request.mode,
         )
-        if not isinstance(result, dict):
-            result = {
-                "scanner": "credential_scanner",
-                "scan_type": request.scan_type,
-                "target": request.target,
+        if not isinstance(raw_result, dict):
+            failure_result = {
                 "status": "FAILED",
                 "findings": [],
                 "error": "Credential scanner returned no valid result.",
             }
-        scan_history.save_scan(result)
+            history_result = {
+                **failure_result,
+                "scanner": "credential_scanner",
+                "scan_type": request.scan_type,
+                "target": request.target,
+            }
+            scan_history.save_scan(history_result)
+            return {
+                "scanner": "credential_scanner",
+                "scan_type": request.scan_type,
+                "target": request.target,
+                "result": failure_result,
+            }
+
+        clean_result = _strip_envelope_keys(raw_result)
+        if request.scan_type == "hash_identification":
+            clean_result = _compact_hash_identification_result(clean_result, limit=5)
+        history_result = {
+            **clean_result,
+            "scanner": "credential_scanner",
+            "scan_type": request.scan_type,
+            "target": request.target,
+        }
+        scan_history.save_scan(history_result)
         return {
             "scanner": "credential_scanner",
             "scan_type": request.scan_type,
             "target": request.target,
-            "result": result,
+            "result": clean_result,
         }
     except Exception:
         logger.exception("Credential scan execution failed")
@@ -322,7 +450,7 @@ def start_credential_scan(request: CredentialScanRequest):
 @app.get("/api/v1/history", dependencies=[Depends(require_api_key)])
 def get_scan_history(db: Session = Depends(get_db)):
     scans = ScanRepository.get_all_scans(db)
-    return [
+    items = [
         {
             "id": s.id,
             "target": s.target,
@@ -334,8 +462,8 @@ def get_scan_history(db: Session = Depends(get_db)):
         }
         for s in scans
     ]
-
-
+    return {"history": items}
+    
 @app.get("/api/v1/history/db/{scan_id}", dependencies=[Depends(require_api_key)])
 def get_db_scan_details(scan_id: str, db: Session = Depends(get_db)):
     scan = ScanRepository.get_scan_by_id(db, scan_id)
@@ -418,7 +546,7 @@ def export_scan_json(scan_id: str, db: Session = Depends(get_db)):
         if uuid_scan:
             return JSONResponse(content=uuid_scan)
         raise HTTPException(status_code=404, detail="Scan record not found.")
-    
+
     return {
         "id": scan.id,
         "target": scan.target,

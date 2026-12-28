@@ -1,7 +1,6 @@
 import re
 from datetime import datetime
 
-
 class NiktoParser:
     def parse(self, output: str, target: str) -> dict:
         result = {
@@ -28,7 +27,8 @@ class NiktoParser:
             "scan terminated:",
             "failed to check for updates",
             "0 host(s) tested",
-            "1 host(s) tested"
+            "1 host(s) tested",
+            "items reported on the remote host"
         )
 
         for raw_line in output.splitlines():
