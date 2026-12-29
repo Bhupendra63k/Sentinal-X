@@ -195,8 +195,6 @@ scanner_manager.register_scanner(GobusterScanner())
 scanner_manager.register_scanner(HydraScanner())
 if CredentialScanner is not None:
     scanner_manager.register_scanner(CredentialScanner())
-if CredentialScanner is not None:
-    scanner_manager.register_scanner(CredentialScanner())
 orchestrator = ScanOrchestrator(scanner_manager)
 scan_history = ScanHistory()
 
@@ -466,6 +464,34 @@ def get_scan_history(db: Session = Depends(get_db)):
         }
         for s in scans
     ]
+
+    seen_ids = {str(item["id"]) for item in items}
+    for entry in reversed(scan_history.get_history()):
+        uid = str(entry.get("scan_id") or entry.get("id") or "")
+        if not uid or uid in seen_ids:
+            continue
+        seen_ids.add(uid)
+        findings = entry.get("findings") or []
+        raw_findings = entry.get("findings")
+        if isinstance(raw_findings, int):
+            findings_count = raw_findings
+        elif isinstance(raw_findings, (list, tuple, set, dict)):
+            findings_count = len(raw_findings)
+        else:
+            findings_count = 0
+        items.append(
+            {
+                "id": entry.get("scan_id") or entry.get("id"),
+                "target": entry.get("target"),
+                "scanner": entry.get("scanner"),
+                "scan_type": entry.get("scan_type"),
+                "status": entry.get("status"),
+                "duration": entry.get("duration", 0),
+                "created_at": entry.get("timestamp"),
+                "findings_count": findings_count,
+            }
+        )
+
     return {"history": items}
     
 @app.get("/api/v1/history/db/{scan_id}", dependencies=[Depends(require_api_key)])
