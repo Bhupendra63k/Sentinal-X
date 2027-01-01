@@ -22936,5 +22936,17 @@
         ],
         "status": "COMPLETED",
         "error": null
+    },
+    {
+        "id": 623,
+        "scan_id": "18c78df3-c3b4-45ec-acf6-94e3b57c49c7",
+        "timestamp": "2026-12-28 07:54:40",
+        "scanner": "credential_scanner",
+        "scan_type": "hash_identification",
+        "target": "ccb16edd530ddd03e6f42ed35f3c45ef",
+        "duration": 0.0,
+        "findings": [],
+        "status": "COMPLETED",
+        "error": null
     }
 ]

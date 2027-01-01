@@ -1,17 +1,24 @@
 import logging
 from importlib import import_module
 from pathlib import Path
-import pwd
+try:
+    import pwd
+except ImportError:  # Windows does not have pwd
+    pwd = None
 import time
 import uuid
 import re
 from datetime import datetime,timezone
-from hash_identifier.finding_converter import HashFindingConverter
+JohnParser = import_module("scanners.credential_security.john.john_parser", package=__package__).JohnParser
+JohnRunner = import_module("scanners.credential_security.john.john_runner", package=__package__).JohnRunner
+HashcatParser = import_module("scanners.credential_security.hashcat.hashcat_parser", package=__package__).HashcatParser
+HashcatRunner = import_module("scanners.credential_security.hashcat.hashcat_runner", package=__package__).HashcatRunner
+from .finding_converter import HashFindingConverter
 from .identifier import HashIdentifier
 from .parser import HashParser
 try:
     HashcatParser = import_module(
-        ".hashcat.hashcat_parser", package=__package__
+        "scanners.credential_security.hashcat.hashcat_parser", package=__package__
     ).HashcatParser
 except (ImportError, AttributeError) as exc:
     _hashcat_parser_import_error = exc
@@ -20,11 +27,11 @@ except (ImportError, AttributeError) as exc:
         def parse(self, *args, **kwargs):
             raise RuntimeError("Hashcat parser is unavailable.") from _hashcat_parser_import_error
 JohnParser = import_module(
-    ".john.john_parser", package=__package__
+    "scanners.credential_security.john.john_parser", package=__package__
 ).JohnParser
 try:
     JohnRunner = import_module(
-        ".john.john_runner", package=__package__
+        "scanners.credential_security.john.john_runner", package=__package__
     ).JohnRunner
 except (ImportError, AttributeError) as exc:
     _john_runner_import_error = exc
@@ -38,7 +45,7 @@ except (ImportError, AttributeError) as exc:
 
 try:
     HashcatRunner = import_module(
-        ".hashcat.hashcat_runner", package=__package__
+        "scanners.credential_security.hashcat.hashcat_runner", package=__package__
     ).HashcatRunner
 except (ImportError, AttributeError) as exc:
     _hashcat_runner_import_error = exc

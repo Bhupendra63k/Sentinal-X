@@ -1,6 +1,7 @@
 from contextlib import asynccontextmanager
 import logging
 import os
+from datetime import datetime,timezone
 from pathlib import Path
 import secrets
 import uuid
@@ -18,7 +19,7 @@ logger = logging.getLogger(__name__)
 
 try:
     CredentialScanner = import_module(
-        "scanners.credential_security.credential_scanner"
+        "scanners.credential_security.hash_identifier.credential_scanner"
     ).CredentialScanner
 except Exception:
     logger.exception("Failed to import CredentialScanner")
@@ -193,6 +194,8 @@ scanner_manager.register_scanner(WhatwebScanner())
 scanner_manager.register_scanner(Enum4linuxScanner())
 scanner_manager.register_scanner(GobusterScanner())
 scanner_manager.register_scanner(HydraScanner())
+if CredentialScanner is not None:
+    scanner_manager.register_scanner(CredentialScanner())
 orchestrator = ScanOrchestrator(scanner_manager)
 scan_history = ScanHistory()
 
@@ -443,11 +446,25 @@ def start_credential_scan(request: CredentialScanRequest):
             detail="An internal error occurred while executing credential scan.",
         )
 
-
+def _parse_history_timestamp(value) -> datetime:
+    if not value:
+        return datetime.min.replace(tzinfo=timezone.utc)
+    if isinstance(value, datetime):
+        dt = value
+    else:
+        text = str(value).strip().replace("Z", "+00:00")
+        try:
+            dt = datetime.fromisoformat(text)
+        except ValueError:
+            return datetime.min.replace(tzinfo=timezone.utc)
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
 # ---------------------------------------------------------
 # Scan History & Database Query Endpoints
 # ---------------------------------------------------------
 @app.get("/api/v1/history", dependencies=[Depends(require_api_key)])
+
 def get_scan_history(db: Session = Depends(get_db)):
     scans = ScanRepository.get_all_scans(db)
     items = [
@@ -462,7 +479,40 @@ def get_scan_history(db: Session = Depends(get_db)):
         }
         for s in scans
     ]
+    
+
+    seen_ids = {str(item["id"]) for item in items}
+    for entry in reversed(scan_history.get_history()):
+        uid = str(entry.get("scan_id") or entry.get("id") or "")
+        if not uid or uid in seen_ids:
+            continue
+        seen_ids.add(uid)
+        findings = entry.get("findings") or []
+        raw_findings = entry.get("findings")
+        if isinstance(raw_findings, int):
+            findings_count = raw_findings
+        elif isinstance(raw_findings, (list, tuple, set, dict)):
+            findings_count = len(raw_findings)
+        else:
+            findings_count = 0
+        items.append(
+            {
+                "id": entry.get("scan_id") or entry.get("id"),
+                "target": entry.get("target"),
+                "scanner": entry.get("scanner"),
+                "scan_type": entry.get("scan_type"),
+                "status": entry.get("status"),
+                "duration": entry.get("duration", 0),
+                "created_at": entry.get("timestamp"),
+                "findings_count": findings_count,
+            }
+        )
+        items.sort(
+        key=lambda row: _parse_history_timestamp(row.get("created_at")),
+        reverse=True,
+    )
     return {"history": items}
+
     
 @app.get("/api/v1/history/db/{scan_id}", dependencies=[Depends(require_api_key)])
 def get_db_scan_details(scan_id: str, db: Session = Depends(get_db)):
