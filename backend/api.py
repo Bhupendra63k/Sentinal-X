@@ -1,6 +1,7 @@
 from contextlib import asynccontextmanager
 import logging
 import os
+from datetime import datetime,timezone
 from pathlib import Path
 import secrets
 import uuid
@@ -445,11 +446,25 @@ def start_credential_scan(request: CredentialScanRequest):
             detail="An internal error occurred while executing credential scan.",
         )
 
-
+def _parse_history_timestamp(value) -> datetime:
+    if not value:
+        return datetime.min.replace(tzinfo=timezone.utc)
+    if isinstance(value, datetime):
+        dt = value
+    else:
+        text = str(value).strip().replace("Z", "+00:00")
+        try:
+            dt = datetime.fromisoformat(text)
+        except ValueError:
+            return datetime.min.replace(tzinfo=timezone.utc)
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
 # ---------------------------------------------------------
 # Scan History & Database Query Endpoints
 # ---------------------------------------------------------
 @app.get("/api/v1/history", dependencies=[Depends(require_api_key)])
+
 def get_scan_history(db: Session = Depends(get_db)):
     scans = ScanRepository.get_all_scans(db)
     items = [
@@ -464,6 +479,7 @@ def get_scan_history(db: Session = Depends(get_db)):
         }
         for s in scans
     ]
+    
 
     seen_ids = {str(item["id"]) for item in items}
     for entry in reversed(scan_history.get_history()):
@@ -491,8 +507,12 @@ def get_scan_history(db: Session = Depends(get_db)):
                 "findings_count": findings_count,
             }
         )
-
+        items.sort(
+        key=lambda row: _parse_history_timestamp(row.get("created_at")),
+        reverse=True,
+    )
     return {"history": items}
+
     
 @app.get("/api/v1/history/db/{scan_id}", dependencies=[Depends(require_api_key)])
 def get_db_scan_details(scan_id: str, db: Session = Depends(get_db)):
