@@ -3,16 +3,21 @@ import os
 import threading
 import logging
 import tempfile
+from pathlib import Path
 from datetime import datetime
 from core.scan_comparator import ScanComparator
 
 _HISTORY_LOCK=threading.Lock()
+DEFAULT_HISTORY_PATH = Path(__file__).resolve().parent / "scan_history.json"
+history_file = Path(os.getenv("SENTINALX_HISTORY_PATH") or DEFAULT_HISTORY_PATH)
 logger=logging.getLogger(__name__)
 class ScanHistory:
-    def __init__(self):
-        self.history_dir="history"
-        self.history_file=os.path.join(self.history_dir,"scan_history.json")
-        os.makedirs(self.history_dir,exist_ok=True)
+    def __init__(self, history_path: str | os.PathLike | None = None):
+        env_path = history_path or os.getenv("SENTINALX_HISTORY_PATH")
+        target = Path(env_path) if env_path else Path(__file__).resolve().parent / "scan_history.json"
+        self.history_file = target
+        self.history_dir = str(target.parent)
+        os.makedirs(self.history_dir, exist_ok=True)
 
     def save_scan(self,result):
         with _HISTORY_LOCK:
